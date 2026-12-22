@@ -161,6 +161,9 @@ final class XmasMod: Mod{
 	override void terrainTexture(SacMap!B map,int tile,bool scarred){
 		if(winterTerrain) winterTerrain.selectGround(map,tile,scarred);
 	}
+	override void terrainTextureArrays(SacMap!B map){
+		if(winterTerrain) winterTerrain.selectGroundArrays(map);
+	}
 
 	// Wizard hats and costumes, and Sorcha's outfit with fur cuffs.
 	override void modelLoaded(char[4] tag,char[4] model,ref Saxs!B saxs){
