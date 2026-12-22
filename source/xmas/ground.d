@@ -190,6 +190,17 @@ enum winterGroundMaterial = q{
     uniform int winterGlowCount;
     uniform vec4 winterGlowLanterns[4];
 
+    // The tile, scar flag and original tile texture come from the uniforms above, or per vertex
+    // when the terrain is drawn from texture arrays (terrainTile, terrainScar, tileArray).
+    int winterGroundTile() { return textureArrays ? terrainTile : winterTile; }
+    bool winterGroundScarred() { return textureArrays ? terrainScar>=0 : winterScarred!=0; }
+    vec3 winterOriginal(vec2 uv) {
+        return textureArrays ? texture(tileArray,vec3(uv,float(terrainTile))).rgb : texture(winterOriginalTile,uv).rgb;
+    }
+    vec3 winterOriginalLod(vec2 uv,float lod) {
+        return textureArrays ? textureLod(tileArray,vec3(uv,float(terrainTile)),lod).rgb : textureLod(winterOriginalTile,uv,lod).rgb;
+    }
+
     struct WinterGroundSample { vec3 color; vec3 normal; vec3 glow; float roughness; };
 
     WinterGroundSample winterGroundSample(vec3 p,vec3 wn,vec3 originalNormal,
@@ -210,13 +221,14 @@ enum winterGroundMaterial = q{
 
         vec4 family=vec4(1,0,0,0);
         vec3 original=vec3(0.5);
-        if(winterTile>=0) {
+        int groundTile=winterGroundTile();
+        if(groundTile>=0) {
             family=texture(winterProfiles,coord).rgba;
             family/=max(dot(family,vec4(1)),0.0001);
-            original=texture(winterOriginalTile,uv).rgb;
+            original=winterOriginal(uv);
         }
         float exposed=0.0,sheltered=0.0;
-        if(winterTerrainWind>0.0 && winterTile>=0) {
+        if(winterTerrainWind>0.0 && groundTile>=0) {
             float field=texture(winterTerrainField,(p.xy*.1+vec2(.5))/256.0).g;
             float exposure=field>=0.0?field:.5;
             exposed=smoothstep(.48,.85,exposure)*winterTerrainWind;
@@ -248,7 +260,7 @@ enum winterGroundMaterial = q{
         if(winterRealm==5) color*=vec3(0.94,0.96,0.98);
 
         float nativeForm=0.0;
-        if(winterTile>=0) nativeForm=dot(textureLod(winterOriginalTile,uv,1.5).rgb,vec3(0.2126,0.7152,0.0722))-0.5;
+        if(groundTile>=0) nativeForm=dot(winterOriginalLod(uv,1.5),vec3(0.2126,0.7152,0.0722))-0.5;
         float formStrength=dot(family,vec4(0.08,0.14,0.27,0.10));
         float variation=0.94+(0.075*medium+0.025*grain+formStrength*nativeForm)*detail;
         variation+=materialAccent*(0.12*(broad-0.5)+0.035*(medium-0.5)*detail);
@@ -300,7 +312,7 @@ enum winterGroundMaterial = q{
             color=mix(color,color*vec3(1.04,.96,.81),.50*warmth);
         }
 
-        if(winterScarred!=0 && winterTile>=0) {
+        if(winterGroundScarred() && groundTile>=0) {
             vec3 delta=abs(diffuse-original);
             float mark=smoothstep(0.015,0.20,max(delta.r,max(delta.g,delta.b)));
             color=mix(color,clamp(diffuse*mapColor,0.0,1.0),mark);

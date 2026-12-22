@@ -180,6 +180,21 @@ class WinterTerrainBackend : TerrainBackend2 {
         glActiveTexture(oldActive);
     }
 
+    // The tiles drawn from texture arrays: each vertex carries its tile and scar slot (terrainTile, terrainScar).
+    void selectGroundArrays(B)(SacMap!B map) {
+        if(!profiles) profiles=New!WinterGroundProfiles(this);
+        profiles.prepare(map);
+        glUniform1i(realmLoc,cast(int)map.tileset);
+        glUniform1i(tileLoc,-1); glUniform1i(scarredLoc,0);
+        GLint oldActive; glGetIntegerv(GL_ACTIVE_TEXTURE,&oldActive);
+        glActiveTexture(GL_TEXTURE7); glBindTexture(GL_TEXTURE_2D,profiles.texture);
+        if(weatherAmount>0) {
+            weatherField.prepare(map);
+            if(!weatherBound) {glActiveTexture(GL_TEXTURE9);glBindTexture(GL_TEXTURE_2D,weatherField.texture);weatherBound=true;}
+        }
+        glActiveTexture(oldActive);
+    }
+
     void clearLanterns(){glowLanterns[]=0;glowCount=0;}
     void setLanterns(float[16] lamps){
         glowLanterns=lamps;glowCount=0;
