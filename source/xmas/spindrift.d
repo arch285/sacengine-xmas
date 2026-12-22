@@ -39,7 +39,7 @@ enum snowDustVertex=q{
     float ground(vec2 p,out float valid) {
         vec2 cell=floor(p*.1),f=fract(p*.1);
         ivec2 i=ivec2(cell);
-        if(any(lessThan(i,ivec2(0))) || any(greaterThanEqual(i,ivec2(255)))) {valid=0;return 0;}
+        if(any(lessThan(i,ivec2(0))) || any(greaterThanEqual(i,ivec2(255)))) {valid=0;return 0.0;}
         vec2 a=texelFetch(dustTerrain,i,0).rg,b=texelFetch(dustTerrain,i+ivec2(1,0),0).rg;
         vec2 c=texelFetch(dustTerrain,i+ivec2(1,1),0).rg,d=texelFetch(dustTerrain,i+ivec2(0,1),0).rg;
         valid=step(0.0,min(min(a.g,b.g),min(c.g,d.g)));
