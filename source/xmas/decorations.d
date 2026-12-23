@@ -63,6 +63,10 @@ Color4f[decorationMaterials] decorationPalette() {
         Color4f(.53f,.025f,.04f,1),Color4f(.80f,.87f,.83f,1),Color4f(.82f,.94f,1,1)];
 }
 
+// Levels of detail: 0 is the full geometry, 1 has the same parts with fewer sides, for the middle distance, and 2 has no
+// needles and thin wires, for decorations so far away that these are smaller than a pixel or two.
+enum decorationLevels=3;
+
 private int glass(int color) { return color==3?ivory:amber+color; }
 
 struct DecorationShape(B) {
@@ -74,6 +78,11 @@ struct DecorationShape(B) {
     int supportA=-1,supportB=-1;
     Vector3f bridgeStart,bridgeEnd;
     bool trackAttachments;
+    int level=0;
+    // A coarser cross section gets a larger radius to look equally wide from all sides on average.
+    private static float widening(int sides,int coarseSides) {
+        return sides*sin(pi!float/sides)/(coarseSides*sin(pi!float/coarseSides));
+    }
 
     uint vertex(Vector3f p,Vector3f n,Vector2f t) {
         uint i=cast(uint)vertices.length;
@@ -84,6 +93,9 @@ struct DecorationShape(B) {
     }
     void tube(Vector3f a,Vector3f b,float r0,float r1,int sides=5) {
         if((b-a).lengthsqr<.000001f) return;
+        if(level==2 && max(r0,r1)<.05f) return;
+        bool cone=level>0 && r1<.15f*r0;
+        if(level>0) { auto w=widening(sides,3); r0*=w; r1*=w; sides=3; }
         auto forward=(b-a).normalized();
         auto right=cross(forward,abs(forward.z)<.85f?Vector3f(0,0,1):Vector3f(0,1,0)).normalized();
         auto up=cross(forward,right);
@@ -93,9 +105,13 @@ struct DecorationShape(B) {
             auto n=right*cos(a0)+up*sin(a0);
             vertex(a+r0*n,n,Vector2f(u,0)); vertex(b+r1*n,n,Vector2f(u,1));
         }
-        foreach(j;0..sides) { uint a0=start+2*j,b0=a0+2; faces~=[a0,b0,b0+1]; faces~=[a0,b0+1,a0+1]; }
+        foreach(j;0..sides) { uint a0=start+2*j,b0=a0+2; faces~=[a0,b0,b0+1]; if(!cone) faces~=[a0,b0+1,a0+1]; }
     }
     void globe(Vector3f center,float width,float height,int sides=8,int rows=4) {
+        if(level>0) {
+            int coarse=level==1&&sides>6?5:4;
+            auto w=widening(sides,coarse); width*=w; sides=coarse; rows=level==1&&rows>4?3:2;
+        }
         uint start=cast(uint)vertices.length;
         foreach(r;0..rows+1) foreach(j;0..sides+1) {
             float v=float(r)/rows,u=float(j)/sides,a=2*pi!float*u,s=sin(pi!float*v);
@@ -107,6 +123,8 @@ struct DecorationShape(B) {
         }
     }
     void ring(Vector3f center,Vector3f right,Vector3f up,float radius,float thickness,int count=24) {
+        if(level==2 && thickness<.05f) return;
+        if(level>0) count=max(5,count/2);
         foreach(i;0..count) {
             float a=2*pi!float*i/count,b=2*pi!float*(i+1)/count;
             tube(center+radius*(cos(a)*right+sin(a)*up),center+radius*(cos(b)*right+sin(b)*up),thickness,thickness);
@@ -124,6 +142,7 @@ struct DecorationShape(B) {
         auto depth=normal*.045f;
         quad(a-right+depth,b-right+depth,b+right+depth,a+right+depth,normal);
         quad(a+right-depth,b+right-depth,b-right-depth,a-right-depth,-normal);
+        if(level>0) return;
         quad(a-right-depth,b-right-depth,b-right+depth,a-right+depth,-right.normalized());
         quad(a+right+depth,b+right+depth,b+right-depth,a+right-depth,right.normalized());
     }
@@ -347,11 +366,24 @@ private struct Design {
 }
 
 private struct Builder(B) {
-    Shape!B[decorationMaterials] shapes;
+    Shape!B[decorationMaterials][decorationLevels] levels;
+    @property ref Shape!B[decorationMaterials] shapes() { return levels[level]; }
     Array!DecorationBulb bulbs;
     FestivePart!B transform;
     Design design;
     FestivePart!B[] supports;
+    private int level=0;
+    private bool inLevel=false;
+    // Adds a part to all levels of detail; the supports and the points of the garlands are only determined once.
+    private void eachLevel(scope void delegate() add) {
+        if(inLevel) { add(); return; } // (part of another part)
+        inLevel=true;
+        foreach(i;0..decorationLevels) { level=i; add(); }
+        level=0; inLevel=false;
+    }
+    private void tube(int material,Vector3f a,Vector3f b,float r0,float r1,int sides=5) {
+        eachLevel({ shapes[material].tube(a,b,r0,r1,sides); });
+    }
     private int supportA=-1,supportB=-1;
     private Vector3f bridgeStart,bridgeEnd;
     private static Surface!B[SacObject!B] surfaces;
@@ -364,8 +396,8 @@ private struct Builder(B) {
         transform=part; supportA=supportB=-1;
         foreach(i,p;supports) if(p.object is part.object && p.offset==part.offset &&
             p.rotation==part.rotation && p.scale==part.scale) { supportA=supportB=cast(int)i; break; }
-        foreach(ref shape;shapes) {
-            shape.transform=part; shape.supportA=supportA; shape.supportB=supportB;
+        foreach(i,ref shapes;levels) foreach(ref shape;shapes) {
+            shape.level=cast(int)i; shape.transform=part; shape.supportA=supportA; shape.supportB=supportB;
             shape.trackAttachments=supports.length>1 && supports.length<=32;
         }
     }
@@ -383,7 +415,7 @@ private struct Builder(B) {
     private void bridge(Vector3f a,Vector3f b) {
         supportA=nearestSupport(a); supportB=nearestSupport(b);
         bridgeStart=a; bridgeEnd=b;
-        foreach(ref shape;shapes) {
+        foreach(ref shapes;levels) foreach(ref shape;shapes) {
             shape.supportA=supportA; shape.supportB=supportB;
             shape.bridgeStart=a; shape.bridgeEnd=b;
         }
@@ -393,6 +425,9 @@ private struct Builder(B) {
     }
 
     void bulb(Vector3f p,int color,float size=1,bool lantern=false,bool illuminate=false) {
+        eachLevel({ addBulb(p,color,size,lantern,illuminate); });
+    }
+    private void addBulb(Vector3f p,int color,float size,bool lantern,bool illuminate) {
         int material=glass(color);
         if(lantern) {
             shapes[material].globe(p,.29f*size,.65f*size,8,5);
@@ -409,26 +444,36 @@ private struct Builder(B) {
             shapes[material].globe(p,.22f*size,.47f*size);
             shapes[gold].tube(p+Vector3f(0,0,.19f*size),p+Vector3f(0,0,.30f*size),.10f*size,.085f*size);
         }
-        bulbs~=DecorationBulb(transform.point(p),color,size*(lantern?1.2f:.72f)*transform.scale,
+        if(level==0) bulbs~=DecorationBulb(transform.point(p),color,size*(lantern?1.2f:.72f)*transform.scale,
             illuminate?size*(lantern?1.0f:.38f):0,(lantern?4.7f:3.1f)*transform.scale,attachment(p));
     }
     void pendant(Vector3f anchor,int color,float size=1.6f,float drop=1.4f) {
+        eachLevel({ addPendant(anchor,color,size,drop); });
+    }
+    private void addPendant(Vector3f anchor,int color,float size,float drop) {
         auto p=anchor-Vector3f(0,0,drop);
         shapes[cord].tube(anchor,p+Vector3f(0,0,.48f*size),.055f,.045f);
         bulb(p,color,size,true,true);
     }
     void star(Vector3f p,Vector3f normal,float size=2.0f,int color=0) {
+        eachLevel({ addStar(p,normal,size,color); });
+    }
+    private void addStar(Vector3f p,Vector3f normal,float size,int color) {
         shapes[gold].star(p,normal,size,.12f);
         shapes[glass(color)].star(p+normal*.17f,normal,size*.70f,.035f);
         shapes[glass(color)].star(p-normal*.17f,-normal,size*.70f,.035f);
-        bulbs~=DecorationBulb(transform.point(p),color,size*1.25f*transform.scale,1.8f,5.2f,attachment(p));
+        if(level==0) bulbs~=DecorationBulb(transform.point(p),color,size*1.25f*transform.scale,1.8f,5.2f,attachment(p));
     }
     void bow(Vector3f p,Vector3f normal,float size) {
+        eachLevel({ addBow(p,normal,size); });
+    }
+    private void addBow(Vector3f p,Vector3f normal,float size) {
         auto right=cross(Vector3f(0,0,1),normal).normalized(),up=Vector3f(0,0,1);
         foreach(side;[-1.0f,1.0f]) {
             Vector3f previous;
-            foreach(i;0..25) {
-                float t=float(i)/24;
+            int count=level==0?24:(level==1?12:8);
+            foreach(i;0..count+1) {
+                float t=float(i)/count;
                 auto q=p+size*(right*(side*(.10f+sin(pi!float*t)))+up*(.40f*sin(2*pi!float*t)))+normal*(.08f*sin(pi!float*t));
                 if(i) shapes[ribbon].band(previous,q,.36f*size,normal);
                 previous=q;
@@ -439,7 +484,16 @@ private struct Builder(B) {
         shapes[gold].globe(p+normal*.1f,.22f*size,.36f*size);
     }
     void garland(scope const(Vector3f)[] points,float width,int lightEvery=3,float lightSize=1.2f) {
+        eachLevel({ addGarland(points,width,lightEvery,lightSize); });
+    }
+    private void addGarland(scope const(Vector3f)[] points,float width,int lightEvery,float lightSize) {
         foreach(i,p;points) {
+            if(level==2) { // (one strand as wide as the leaves instead of the leaves)
+                if(i && i%2==0) shapes[i%4==0?firTips:fir].tube(points[i-2],p,width*farWidth,width*farWidth);
+                else if(i && i+1==points.length) shapes[fir].tube(points[i-1],p,width*farWidth,width*farWidth);
+                if(lightEvery>0 && i%lightEvery==0) lamp(i,p,lightEvery,lightSize);
+                continue;
+            }
             if(i) { shapes[fir].tube(points[i-1],p,width*.24f,width*.24f); shapes[gold].tube(points[i-1]+Vector3f(0,0,.08f),p+Vector3f(0,0,.08f),.035f,.035f,4); }
             auto tangent=i+1<points.length?points[i+1]-p:p-points[i-1];
             if(tangent.lengthsqr<.00001f) continue;
@@ -454,12 +508,14 @@ private struct Builder(B) {
                 shapes[j%2?fir:firTips].tube(p-tangent*.12f,end,width*.27f,.012f,4);
                 if(i%4==0 && radial.z>.1f) shapes[snow].tube(end-radial*.16f,end,.065f,.014f,4);
             }
-            if(lightEvery>0 && i%lightEvery==0) {
-                auto q=p-Vector3f(0,0,.40f);
-                shapes[cord].tube(p,q+Vector3f(0,0,.25f*lightSize),.03f,.03f,4);
-                bulb(q,design.color(cast(int)i/lightEvery),lightSize,false,i%(lightEvery*12)==0);
-            }
+            if(lightEvery>0 && i%lightEvery==0) lamp(i,p,lightEvery,lightSize);
         }
+    }
+    private enum farWidth=.95f;
+    private void lamp(size_t i,Vector3f p,int lightEvery,float lightSize) {
+        auto q=p-Vector3f(0,0,.40f);
+        shapes[cord].tube(p,q+Vector3f(0,0,.25f*lightSize),.03f,.03f,4);
+        bulb(q,design.color(cast(int)i/lightEvery),lightSize,false,i%(lightEvery*12)==0);
     }
     void wreath(Vector3f p,Vector3f normal,float radius) {
         auto right=cross(Vector3f(0,0,1),normal).normalized(),up=Vector3f(0,0,1);
@@ -551,7 +607,7 @@ private struct Builder(B) {
             auto p=swag[16];
             auto normal=Vector3f(cos(2*pi!float*(bay+.5f)/bays),sin(2*pi!float*(bay+.5f)/bays),0);
             star(p-Vector3f(0,0,1.9f)+normal*.15f,normal,2.0f,design.family==3?3:0);
-            shapes[gold].tube(p,p-Vector3f(0,0,.30f),.07f,.07f);
+            tube(gold,p,p-Vector3f(0,0,.30f),.07f,.07f);
             bow(swag[0]+normal*.1f,normal,1.45f);
             float a=2*pi!float*(bay+.5f)/bays;
             auto upper=s.rim(a,false,true),lower=s.rim(a);
@@ -561,7 +617,7 @@ private struct Builder(B) {
             wreath(center,normal,wreathRadius);
             // Crown stars stand on short metal supports outside the upper lip.
             auto crown=upper+normal*.15f+Vector3f(0,0,2.7f);
-            shapes[gold].tube(upper,crown-Vector3f(0,0,1.8f),.12f,.09f);
+            tube(gold,upper,crown-Vector3f(0,0,1.8f),.12f,.09f);
             star(crown,normal,2.7f,design.family==3?3:0);
             // Radial strands conform to the sloping top triangles, rather than
             // cutting through the roof or hanging above its snowy surface.
@@ -577,7 +633,7 @@ private struct Builder(B) {
             garland(spoke,design.leaf*.85f,4,1.2f);
             if(design.family==3) foreach(j;0..8) {
                 auto q=swag[j*4];
-                shapes[ivory].tube(q,q-Vector3f(0,0,.8f+.6f*(j%3)),.12f,.018f,5);
+                tube(ivory,q,q-Vector3f(0,0,.8f+.6f*(j%3)),.12f,.018f,5);
             }
         }
     }
@@ -597,7 +653,7 @@ private struct Builder(B) {
             garland(curve,.38f,4,1.4f);
             auto normal=(curve[32]-middle); normal.z=0; normal=normal.normalized();
             auto p=curve[32];
-            shapes[gold].tube(p,p-Vector3f(0,0,1.1f),.07f,.07f);
+            tube(gold,p,p-Vector3f(0,0,1.1f),.07f,.07f);
             star(p-Vector3f(0,0,2.0f),normal,1.7f);
             pendant(curve[16],design.color(i),1.75f,1.7f);
             pendant(curve[48],design.color(i+3),1.75f,1.7f);
@@ -645,17 +701,19 @@ private struct Builder(B) {
 // The model belongs to a renderer slot, not the simulation. Its VBOs are reused
 // when terrain movement, construction or a different map changes the assembly.
 class FestiveDecorationModel(B) {
-    B.Mesh[decorationMaterials] meshes;
+    B.Mesh[decorationMaterials][decorationLevels] levels;
+    int numLevels=1; // (models without coarser levels only have the full one)
+    @property ref B.Mesh[decorationMaterials] meshes() { return levels[0]; }
     B.Mesh glowMesh;
     Array!DecorationBulb bulbs;
     private FestivePart!B[] previous;
     private char[4] previousTag;
     private FestivePart!B[] referenceParts;
-    private Vector3f[][decorationMaterials] referenceVertices,referenceNormals;
-    private DecorationAttachment[][decorationMaterials] attachments;
+    private Vector3f[][decorationMaterials][decorationLevels] referenceVertices,referenceNormals;
+    private DecorationAttachment[][decorationMaterials][decorationLevels] attachments;
     private DecorationBulb[] referenceBulbs;
     private bool layoutReady;
-    uint triangles;
+    uint[decorationLevels] triangles;
     // Sphere around the meshes and the glow, relative to the origin, to skip the model outside of the view.
     Vector3f center=Vector3f(0,0,0);
     float radius=0;
@@ -698,13 +756,13 @@ class FestiveDecorationModel(B) {
             glBindBuffer(GL_ARRAY_BUFFER,buffer);
             glBufferData(GL_ARRAY_BUFFER,data.length,data.ptr,GL_STREAM_DRAW);
         }
-        foreach(i,mesh;meshes) {
+        foreach(level;0..numLevels) foreach(i,mesh;levels[level]) {
             if(!mesh || !mesh.vertices.length) continue;
-            foreach(j,original;referenceVertices[i]) mesh.vertices[j].z=original.z+displacement(attachments[i][j]);
+            foreach(j,original;referenceVertices[level][i]) mesh.vertices[j].z=original.z+displacement(attachments[level][i][j]);
             stream(mesh.vbo,cast(const(void)[])mesh.vertices);
-            if(referenceNormals[i].length) {
-                foreach(j,original;referenceNormals[i]) {
-                    auto a=attachments[i][j];
+            if(referenceNormals[level][i].length) {
+                foreach(j,original;referenceNormals[level][i]) {
+                    auto a=attachments[level][i][j];
                     if(a.a>=0 && a.b>=0 && a.a!=a.b) {
                         auto gradient=a.gradient*(shifts[a.b]-shifts[a.a]);
                         mesh.normals[j]=gradient.lengthsqr>0?
@@ -731,7 +789,33 @@ class FestiveDecorationModel(B) {
         if(previousTag==baseTag && canMoveSupports(parts)) {
             moveSupports(parts); previous[]=parts; return true;
         }
-        Builder!B builder; builder.design=Design.forTag(baseTag); builder.supports=parts;
+        layoutReady=false; previous=null;
+        // A one-part manalith moves through the model origin; it needs no
+        // per-vertex attachment cache. Reserve that memory for assemblies.
+        bool movable=parts.length>1 && parts.length<=32;
+        referenceParts=movable?parts.dup:null; referenceBulbs=null;
+        Builder!B builder;
+        build(builder,parts,altar,baseTag);
+        foreach(level;0..decorationLevels) {
+            uploadLevel(level,builder.levels[level]);
+            foreach(i,mesh;levels[level]) {
+                auto shape=&builder.levels[level][i];
+                referenceVertices[level][i]=movable?mesh.vertices.dup:null;
+                attachments[level][i]=movable?shape.attachments.data.dup:null;
+                referenceNormals[level][i]=null;
+                if(!movable) continue;
+                assert(attachments[level][i].length==mesh.vertices.length);
+                foreach(a;attachments[level][i]) if(a.a>=0 && a.a!=a.b) { referenceNormals[level][i]=mesh.normals.dup; break; }
+            }
+        }
+        uploadBulbs(builder.bulbs.data,decorationPalette());
+        numLevels=decorationLevels;
+        previous=parts.dup; previousTag=baseTag;
+        if(movable) { referenceBulbs=bulbs.data.dup; layoutReady=true; }
+        return true;
+    }
+    private static void build(ref Builder!B builder,scope FestivePart!B[] parts,bool altar,char[4] baseTag) {
+        builder.design=Design.forTag(baseTag); builder.supports=parts;
         if(altar) {
             float ceiling=float.infinity;
             Vector3f middle=Vector3f(0,0,0); int pillars;
@@ -748,43 +832,28 @@ class FestiveDecorationModel(B) {
             }
             builder.festoons(tops);
         } else foreach(p;parts) builder.manalith(p);
-        upload(builder.shapes,builder.bulbs.data,decorationPalette());
-        previous=parts.dup; previousTag=baseTag;
-        // A one-part manalith moves through the model origin; it needs no
-        // per-vertex attachment cache. Reserve that memory for assemblies.
-        if(parts.length>1 && parts.length<=32) {
-            referenceParts=parts.dup;
-            foreach(i,mesh;meshes) {
-                referenceVertices[i]=mesh.vertices.dup;
-                attachments[i]=builder.shapes[i].attachments.data.dup;
-                assert(attachments[i].length==mesh.vertices.length);
-                referenceNormals[i]=null;
-                foreach(a;attachments[i]) if(a.a>=0 && a.a!=a.b) { referenceNormals[i]=mesh.normals.dup; break; }
-            }
-            referenceBulbs=bulbs.data.dup; layoutReady=true;
-        } else {
-            referenceParts=null; referenceBulbs=null;
-            foreach(i;0..decorationMaterials) {
-                referenceVertices[i]=null; referenceNormals[i]=null; attachments[i]=null;
-            }
-        }
-        return true;
     }
 
     // Shared upload path for altar ornaments and local festive scenery.
     void upload(ref DecorationShape!B[decorationMaterials] shapes,
         scope const(DecorationBulb)[] lights,Color4f[decorationMaterials] palette) {
-        layoutReady=false; previous=null;
-        triangles=0;
+        layoutReady=false; previous=null; numLevels=1;
+        uploadLevel(0,shapes);
+        uploadBulbs(lights,palette);
+    }
+    private void uploadLevel(int level,ref DecorationShape!B[decorationMaterials] shapes) {
+        triangles[level]=0;
         foreach(i,ref shape;shapes) {
-            if(!meshes[i]) meshes[i]=B.makeMesh(0,0);
-            auto mesh=meshes[i];
+            if(!levels[level][i]) levels[level][i]=B.makeMesh(0,0);
+            auto mesh=levels[level][i];
             resize(mesh.vertices,shape.vertices.length); resize(mesh.normals,shape.normals.length);
             resize(mesh.texcoords,shape.uv.length); resize(mesh.indices,shape.faces.length);
             mesh.vertices[]=shape.vertices.data; mesh.normals[]=shape.normals.data;
             mesh.texcoords[]=shape.uv.data; mesh.indices[]=shape.faces.data;
-            B.finalizeMesh(mesh); triangles+=cast(uint)shape.faces.length;
+            B.finalizeMesh(mesh); triangles[level]+=cast(uint)shape.faces.length;
         }
+    }
+    private void uploadBulbs(scope const(DecorationBulb)[] lights,Color4f[decorationMaterials] palette) {
         bulbs.length=0; foreach(light;lights) bulbs~=light;
         if(!glowMesh) glowMesh=B.makeColorMesh(bulbs.length*4,bulbs.length*2);
         resize(glowMesh.vertices,bulbs.length*4); resize(glowMesh.normals,bulbs.length*4);
@@ -875,7 +944,7 @@ struct DecorationRenderer(B) {
         }
         shadowMaterial.unbind(rc);
     }
-    static struct Placed { FestiveDecorationModel!B model; Vector3f origin; }
+    static struct Placed { FestiveDecorationModel!B model; Vector3f origin; int level=0; }
     void draw(FestiveDecorationModel!B model,Vector3f origin,B.RenderContext rc,float seconds) {
         Placed[1] placed=[Placed(model,origin)];
         draw(placed[],rc,seconds);
@@ -891,7 +960,7 @@ struct DecorationRenderer(B) {
             if(i==amber || i==ruby || i==jade || i==ivory) m.energy=3.5f*(.95f+.05f*sin(seconds*.55f+i));
             bool bound=false;
             foreach(ref p;placed) {
-                auto mesh=p.model.meshes[i];
+                auto mesh=p.model.levels[p.level][i];
                 if(!mesh || !mesh.indices.length) continue;
                 if(!bound) { m.bind(rc); bound=true; }
                 m.backend.setTransformation(p.origin,Quaternionf.identity(),rc);
