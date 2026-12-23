@@ -656,6 +656,19 @@ class FestiveDecorationModel(B) {
     private DecorationBulb[] referenceBulbs;
     private bool layoutReady;
     uint triangles;
+    // Sphere around the meshes and the glow, relative to the origin, to skip the model outside of the view.
+    Vector3f center=Vector3f(0,0,0);
+    float radius=0;
+    private void updateBounds() {
+        auto minimum=Vector3f(float.infinity,float.infinity,float.infinity),maximum=-minimum;
+        void extend(Vector3f p,float r) {
+            foreach(j;0..3) { minimum[j]=min(minimum[j],p[j]-r); maximum[j]=max(maximum[j],p[j]+r); }
+        }
+        foreach(mesh;meshes) if(mesh) foreach(p;mesh.vertices) extend(p,0);
+        foreach(ref bulb;bulbs.data) extend(bulb.position,1.5f*bulb.glow); // (corners of the sprite: sqrt(2)*glow)
+        if(!(minimum.x<=maximum.x)) { center=Vector3f(0,0,0); radius=0; return; }
+        center=(minimum+maximum)*.5f; radius=.5f*(maximum-minimum).length+.01f;
+    }
 
     private static void resize(T)(ref T[] values,size_t count) {
         if(values.length==count) return;
@@ -706,6 +719,7 @@ class FestiveDecorationModel(B) {
             foreach(j;0..4) glowMesh.vertices[4*i+j]=bulbs[i].position;
         }
         if(referenceBulbs.length) stream(glowMesh.vbo,cast(const(void)[])glowMesh.vertices);
+        updateBounds();
     }
     bool rebuild(scope FestivePart!B[] parts,bool altar,char[4] baseTag) {
         bool same=parts.length==previous.length && previousTag==baseTag;
@@ -785,6 +799,7 @@ class FestiveDecorationModel(B) {
             uint v=cast(uint)i*4; glowMesh.indices[2*i]=[v,v+1,v+2]; glowMesh.indices[2*i+1]=[v,v+2,v+3];
         }
         B.finalizeMesh(glowMesh);
+        updateBounds();
     }
 }
 
@@ -860,28 +875,47 @@ struct DecorationRenderer(B) {
         }
         shadowMaterial.unbind(rc);
     }
+    static struct Placed { FestiveDecorationModel!B model; Vector3f origin; }
     void draw(FestiveDecorationModel!B model,Vector3f origin,B.RenderContext rc,float seconds) {
-        if(rc.shadowMode) return;
+        Placed[1] placed=[Placed(model,origin)];
+        draw(placed[],rc,seconds);
+    }
+    // Each material is bound once for all models.
+    void draw(scope Placed[] placed,B.RenderContext rc,float seconds) {
+        if(rc.shadowMode || !placed.length) return;
         initialize();
         GLboolean[4] oldMask; glGetBooleani_v(GL_COLOR_WRITEMASK,6,oldMask.ptr);
         glColorMaski(6,GL_FALSE,GL_FALSE,GL_FALSE,GL_FALSE);
         scope(exit) glColorMaski(6,oldMask[0],oldMask[1],oldMask[2],oldMask[3]);
-        foreach(i,mesh;model.meshes) {
-            if(!mesh || !mesh.indices.length) continue;
-            auto m=materials[i];
+        foreach(i,m;materials) {
             if(i==amber || i==ruby || i==jade || i==ivory) m.energy=3.5f*(.95f+.05f*sin(seconds*.55f+i));
-            m.bind(rc); m.backend.setTransformation(origin,Quaternionf.identity(),rc);
-            mesh.render(rc); m.unbind(rc);
+            bool bound=false;
+            foreach(ref p;placed) {
+                auto mesh=p.model.meshes[i];
+                if(!mesh || !mesh.indices.length) continue;
+                if(!bound) { m.bind(rc); bound=true; }
+                m.backend.setTransformation(p.origin,Quaternionf.identity(),rc);
+                mesh.render(rc);
+            }
+            if(bound) m.unbind(rc);
         }
     }
     void drawGlow(FestiveDecorationModel!B model,Vector3f origin,B.RenderContext rc,float seconds) {
-        if(rc.shadowMode || !model.glowMesh) return;
+        Placed[1] placed=[Placed(model,origin)];
+        drawGlow(placed[],rc,seconds);
+    }
+    void drawGlow(scope Placed[] placed,B.RenderContext rc,float seconds) {
+        if(rc.shadowMode || !placed.length) return;
         initialize();
         GLboolean[4][2] oldMasks;
         foreach(i;0..2) { glGetBooleani_v(GL_COLOR_WRITEMASK,i+1,oldMasks[i].ptr); glColorMaski(i+1,GL_FALSE,GL_FALSE,GL_FALSE,GL_FALSE); }
         scope(exit) foreach(i,mask;oldMasks) glColorMaski(cast(GLuint)i+1,mask[0],mask[1],mask[2],mask[3]);
         glowMaterial.energy=1.0f*(.95f+.05f*sin(seconds*.55f));
-        glowMaterial.bind(rc); glowMaterial.backend.setTransformation(origin,Quaternionf.identity(),rc);
-        model.glowMesh.render(rc); glowMaterial.unbind(rc);
+        glowMaterial.bind(rc);
+        foreach(ref p;placed) if(p.model.glowMesh) {
+            glowMaterial.backend.setTransformation(p.origin,Quaternionf.identity(),rc);
+            p.model.glowMesh.render(rc);
+        }
+        glowMaterial.unbind(rc);
     }
 }

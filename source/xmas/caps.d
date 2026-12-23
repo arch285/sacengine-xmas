@@ -5,7 +5,7 @@
 module xmas.caps;
 
 import dagon.core.ownership : Owner;
-import dagon.graphics.gbuffer : GeometryPassBackend;
+import dagon.graphics.materials.meshInstanced : InstancedGeometryBackend;
 import derelict.opengl;
 import dlib.core.memory : New;
 import dlib.geometry.frustum : Frustum;
@@ -14,13 +14,14 @@ import dlib.image : SuperImage;
 import dlib.image.color : Color4f;
 import dlib.math;
 import dlib.math.portable;
+import meshbatch : modelTransformationScaled;
 import renderer : RenderInfo;
 import sacobject : SacObject;
 import state : ObjectState, StaticObjectFlags, buildingById;
 import std.algorithm : min,max,clamp;
 import std.math : isFinite;
 import std.string : replace;
-import util : Array,makeOnePixelImage;
+import util : Array,HashMap,makeOnePixelImage;
 
 // Geometry belongs exclusively to the renderer. Samples are projected onto
 // the real, opaque mesh; the mesh, map heights and collision shapes stay intact.
@@ -231,7 +232,7 @@ class SnowCapModel(B) {
     }
 }
 
-private class SnowCapBackend : GeometryPassBackend {
+private class SnowCapBackend : InstancedGeometryBackend {
     this(Owner owner) { super(owner); }
     override string fragmentShaderSrc() {
         auto shader=super.fragmentShaderSrc().replace("float geomMask = float(layer > 0);",q{
@@ -255,7 +256,7 @@ struct SnowCapRenderer(B) {
             surface=B.makeMaterial(New!SnowCapBackend(B.scene.assetManager));
             surface.diffuse=B.makeTexture(makeOnePixelImage(Color4f(.84f,.90f,.95f,1)));
             surface.roughness=.97f; surface.metallic=0; surface.energy=0;
-            shadow=B.makeMaterial(B.scene.shadowMap.sb);
+            shadow=B.makeMaterial(B.scene.instancedShadowBackend);
         }
         if(!rc.shadowMode) {
             glGetBooleani_v(GL_COLOR_WRITEMASK,6,informationMask.ptr);
@@ -269,35 +270,34 @@ struct SnowCapRenderer(B) {
         if(!rc.shadowMode) glColorMaski(6,informationMask[0],informationMask[1],informationMask[2],informationMask[3]);
     }
 
-    void draw(SnowCapModel!B cap,Vector3f p,Quaternionf rotation,float scale,B.RenderContext rc,bool materialBound=false) {
-        if(!cap || !cap.mesh) return;
-        // Standalone previews can still draw one cap. The world renderer keeps
-        // the shared material bound for the whole pass instead of per object.
-        if(!materialBound) bind(rc);
-        scope(exit) if(!materialBound) unbind(rc);
-        auto m=rc.shadowMode?shadow:surface;
-        m.backend.setTransformationScaled(p,rotation,Vector3f(scale,scale,scale),rc);
-        cap.mesh.render(rc);
+    // (the material is bound) all instances of a cap in one draw
+    void draw(SnowCapModel!B cap,B.MeshInstance[] instances) {
+        B.scene.meshInstanceBuffer.draw(cap.mesh,instances);
     }
 }
 
 struct ChristmasCaps(B) {
+    // A cap depends on the model and on which way is up for it.
+    private struct Key { SacObject!B object; ulong up; }
     private struct Cached {
-        SacObject!B object;
-        short[3] up;
         SnowCapModel!B model;
+        Array!(B.MeshInstance) instances; // of the current pass
     }
     private Array!Cached models;
+    private HashMap!(Key,uint) modelIndex;
     private SnowCapRenderer!B renderer;
 
-    private SnowCapModel!B model(SacObject!B object,Quaternionf rotation) {
+    private uint model(SacObject!B object,Quaternionf rotation) {
         auto up=rotation.conjugate().rotate(Vector3f(0,0,1));
-        short[3] key;
-        foreach(j;0..3) key[j]=cast(short)round(up[j]*1000);
-        foreach(ref cached;models.data) if(cached.object is object && cached.up==key) return cached.model;
-        auto cap=new SnowCapModel!B(object,up);
-        models~=Cached(object,key,cap);
-        return cap;
+        ulong packed=0;
+        foreach(j;0..3) packed=packed<<16|cast(ushort)cast(short)round(up[j]*1000);
+        auto key=Key(object,packed);
+        if(auto index=key in modelIndex) return *index;
+        auto index=cast(uint)models.length;
+        models.length=index+1;
+        models[index].model=new SnowCapModel!B(object,up);
+        modelIndex[key]=index;
+        return index;
     }
 
     void draw(ObjectState!B world,ref RenderInfo!B info,B.RenderContext rc) {
@@ -305,8 +305,7 @@ struct ChristmasCaps(B) {
         // Extract this pass's volume so off-screen casters are kept whenever
         // they intersect the current shadow map, independently of the camera.
         auto frustum=Frustum(rc.projectionMatrix*rc.viewMatrix);
-        bool bound=false;
-        scope(exit) if(bound) renderer.unbind(rc);
+        bool any=false;
         foreach(ref objects;world.obj.opaqueObjects.staticObjects.data) {
             if(!objects.length || objects.sacObject.isSaxs) continue;
             foreach(j;0..objects.length) {
@@ -318,13 +317,21 @@ struct ChristmasCaps(B) {
                 }
                 auto rotation=objects.rotations[j];
                 auto scale=objects.scales[j];
-                auto cap=model(objects.sacObject,rotation);
-                if(!cap || !cap.mesh) continue;
+                auto index=model(objects.sacObject,rotation);
+                auto cap=models[index].model;
+                if(!cap.mesh) continue;
                 auto center=p+rotation.rotate(cap.center*scale);
                 if(!frustum.intersectsSphere(Sphere(center,cap.radius*abs(scale)))) continue;
-                if(!bound) { renderer.bind(rc); bound=true; }
-                renderer.draw(cap,p,rotation,scale,rc,true);
+                models[index].instances~=B.MeshInstance(modelTransformationScaled(p,rotation,Vector3f(scale,scale,scale)));
+                any=true;
             }
         }
+        if(!any) return;
+        renderer.bind(rc);
+        foreach(ref cached;models.data) {
+            renderer.draw(cached.model,cached.instances.data);
+            cached.instances.length=0;
+        }
+        renderer.unbind(rc);
     }
 }

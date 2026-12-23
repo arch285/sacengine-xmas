@@ -8,6 +8,8 @@ import xmas.decorations;
 import xmas.grove : GroveRenderers;
 import xmas.grove_placement : FestiveGroveSite;
 import dagon.graphics.light : LightSource;
+import dlib.geometry.frustum : Frustum;
+import dlib.geometry.sphere : Sphere;
 import dlib.image.color : Color4f;
 import dlib.math;
 import dlib.math.portable;
@@ -50,6 +52,7 @@ struct ChristmasLights(B) {
     private Array!Entry visible;
     private Array!Candidate candidates,selected;
     private DecorationRenderer!B renderer;
+    private Array!(DecorationRenderer!B.Placed) placed;
     private GroveRenderers!B groves;
     private LightSource[maxPointLights] illumination;
     private Object map;
@@ -207,21 +210,33 @@ struct ChristmasLights(B) {
         }
     }
 
+    // The decorations in the view: those of an altar can have several 100,000 triangles.
+    private DecorationRenderer!B.Placed[] inView(B.RenderContext rc) {
+        auto frustum=Frustum(rc.projectionMatrix*rc.viewMatrix);
+        placed.length=0;
+        foreach(ref entry;visible.data) {
+            auto slot=&slots[entry.slot];
+            if(slot.complete && frustum.intersectsSphere(Sphere(entry.origin+slot.model.center,slot.model.radius)))
+                placed~=DecorationRenderer!B.Placed(slot.model,entry.origin);
+        }
+        return placed.data;
+    }
+
     void drawOpaque(ObjectState!B world,ref RenderInfo!B info,B.RenderContext rc,float seconds) {
         if(rc.shadowMode) return;
         collect(world,info);
+        renderer.draw(inView(rc),rc,seconds);
         foreach(ref entry;visible.data) {
             auto slot=&slots[entry.slot];
-            if(slot.complete) renderer.draw(slot.model,entry.origin,rc,seconds);
             if(slot.complete && slot.groveVisible) groves.draw(slot.grove.model,slot.grove.origin,rc,seconds);
         }
     }
     void drawGlow(ObjectState!B world,ref RenderInfo!B info,B.RenderContext rc,float seconds) {
         if(rc.shadowMode) return;
         collect(world,info);
+        renderer.drawGlow(inView(rc),rc,seconds);
         foreach(ref entry;visible.data) {
             auto slot=&slots[entry.slot];
-            if(slot.complete) renderer.drawGlow(slot.model,entry.origin,rc,seconds);
             if(slot.complete && slot.groveVisible) groves.drawGlow(slot.grove.model,slot.grove.origin,rc,seconds);
         }
     }
