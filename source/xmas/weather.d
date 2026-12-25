@@ -75,6 +75,17 @@ private enum groundSnowSurface = q{
         return smoothstep(0.12, 0.60, normal.z)*clamp(winterCoverage, 0.0, 1.0);
     }
 
+    // The heat of lava melts the snow on it and a bit around it, with an uneven edge.
+    uniform bool winterHasLava;
+    uniform sampler2D winterLava; // SacMap.lavaGlow, red: how much lava is around a point
+    float winterMelted(vec3 position) {
+        if (!winterHasLava) return 0.0;
+        float near = textureLod(winterLava, coord, 0.0).r;
+        float lava = 1.0-textureLod(colorTexture, coord+vec2(0.5/256.0), 0.0).a; // (also a single tile)
+        float edge = 0.7*winterNoise(position.xy*0.23 + vec2(5.0,29.0)) + 0.3*winterNoise(position.xy*0.9);
+        return smoothstep(0.3, 0.6, max(near,lava) + 0.3*(edge-0.5));
+    }
+
     vec3 winterGroundTint(vec3 position) {
         float wind = winterNoise(position.xy*0.13 + vec2(11.0, 37.0));
         float ripples = sin(dot(position.xy, vec2(0.43, 0.19)) + 4.0*wind);
@@ -99,6 +110,8 @@ class WinterTerrainBackend : TerrainBackend2 {
     private int glowCount=0;
     private GLint weatherFieldLoc,weatherAmountLoc;
     private bool weatherBound;
+    private GLint lavaLoc,hasLavaLoc;
+    private enum lavaUnit=13; // (TerrainBackend2: 0 to 6 and 10 to 12)
     float coverage = 1.0f;
     float richness=1.0f,windStrength=0.75f,tintStrength=0.12f;
 
@@ -107,6 +120,8 @@ class WinterTerrainBackend : TerrainBackend2 {
         cozy=cozyWinterLook().ground;
         weatherField=New!WindTerrainField(this);
         cozyLoc=glGetUniformLocation(shaderProgram,"winterCozy");
+        lavaLoc=glGetUniformLocation(shaderProgram,"winterLava");
+        hasLavaLoc=glGetUniformLocation(shaderProgram,"winterHasLava");
         glowLoc=glGetUniformLocation(shaderProgram,"winterCozyGlow");
         glowCountLoc=glGetUniformLocation(shaderProgram,"winterGlowCount");
         glowLanternsLoc=glGetUniformLocation(shaderProgram,"winterGlowLanterns[0]");
@@ -135,7 +150,7 @@ class WinterTerrainBackend : TerrainBackend2 {
             }
             vec3 winterPosition = (winterInvView*vec4(eyePosition,1)).xyz;
             vec3 winterNormal = normalize((winterInvView*vec4(eyeNormal,0)).xyz);
-            float snow = winterGroundMask(winterNormal);
+            float snow = winterGroundMask(winterNormal)*(1.0-winterMelted(winterPosition));
             WinterGroundSample coating=winterGroundSample(winterPosition,winterNormal,N,texCoord,colorColor.rgb,diffuseColor.rgb);
             totalColor.rgb = mix(totalColor.rgb,
                 coating.color, snow);
@@ -153,6 +168,7 @@ class WinterTerrainBackend : TerrainBackend2 {
         glUniform1f(cozyLoc,cozy);
         glUniform1f(glowLoc,glow);glUniform1i(glowCountLoc,glowCount);
         glUniform4fv(glowLanternsLoc,4,glowLanterns.ptr);
+        glUniform1i(lavaLoc,lavaUnit); glUniform1i(hasLavaLoc,0);
         glUniform1i(weatherFieldLoc,9);glUniform1f(weatherAmountLoc,weatherAmount);
         glUniformMatrix4fv(inverseViewLoc, 1, GL_FALSE, rc.invViewMatrix.arrayof.ptr);
         glUniform1f(coverageLoc, coverage);
@@ -172,12 +188,19 @@ class WinterTerrainBackend : TerrainBackend2 {
         glUniform1i(scarredLoc,scarred?1:0);
         GLint oldActive; glGetIntegerv(GL_ACTIVE_TEXTURE,&oldActive);
         glActiveTexture(GL_TEXTURE7); glBindTexture(GL_TEXTURE_2D,profiles.texture);
+        selectLava(map);
         glActiveTexture(GL_TEXTURE8); map.textures[tile>=0 && tile<256?tile:0].bind();
         if(weatherAmount>0 && tile>=0) {
             weatherField.prepare(map);
             if(!weatherBound) {glActiveTexture(GL_TEXTURE9);glBindTexture(GL_TEXTURE_2D,weatherField.texture);weatherBound=true;}
         }
         glActiveTexture(oldActive);
+    }
+
+    private void selectLava(B)(SacMap!B map) {
+        glUniform1i(hasLavaLoc,map.lavaGlow?1:0);
+        if(!map.lavaGlow) return;
+        glActiveTexture(GL_TEXTURE0+lavaUnit); map.lavaGlow.bind();
     }
 
     // The tiles drawn from texture arrays: each vertex carries its tile and scar slot (terrainTile, terrainScar).
@@ -188,6 +211,7 @@ class WinterTerrainBackend : TerrainBackend2 {
         glUniform1i(tileLoc,-1); glUniform1i(scarredLoc,0);
         GLint oldActive; glGetIntegerv(GL_ACTIVE_TEXTURE,&oldActive);
         glActiveTexture(GL_TEXTURE7); glBindTexture(GL_TEXTURE_2D,profiles.texture);
+        selectLava(map);
         if(weatherAmount>0) {
             weatherField.prepare(map);
             if(!weatherBound) {glActiveTexture(GL_TEXTURE9);glBindTexture(GL_TEXTURE_2D,weatherField.texture);weatherBound=true;}

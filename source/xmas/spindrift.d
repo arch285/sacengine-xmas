@@ -22,6 +22,8 @@ enum snowDustVertex=q{
     uniform vec3 dustColor;
     uniform vec4 dustLanterns[4];
     uniform sampler2D dustTerrain,dustDisplacement;
+    uniform bool dustHasLava;
+    uniform sampler2D dustLava; // SacMap.lavaGlow
     flat out vec3 driftColor;
     flat out float driftAlpha,driftWidth,driftLength,driftTail,driftKind,driftSeed;
     noperspective out vec2 driftQ;
@@ -56,6 +58,10 @@ enum snowDustVertex=q{
         ivec2 i=ivec2(floor(p*.1));
         if(any(lessThan(i,ivec2(0))) || any(greaterThanEqual(i,ivec2(256)))) return -1.0;
         return texelFetch(dustTerrain,i,0).g;
+    }
+    // No snow to blow around where lava melts it (see winterMelted).
+    float snowLeft(vec2 p) {
+        return dustHasLava?1.0-smoothstep(.3,.6,textureLod(dustLava,p/2560.0,0.0).r):1.0;
     }
     void hide() {
         gl_Position=vec4(2,2,2,1);driftQ=vec2(0);driftColor=vec3(0);driftAlpha=0.0;driftFlow=vec3(0);
@@ -137,7 +143,7 @@ enum snowDustVertex=q{
         lift+=h6*h6*h6*(.25+1.7*st.plume*u)*(.55+.45*gust);
         vec3 head=vec3(xy,z+lift);
         float distanceToCamera=length(head-dustCamera);
-        float alpha=st.strength*window*smoothstep(2.5,5.0,distanceToCamera)*(1.0-smoothstep(50.0,66.0,distanceToCamera));
+        float alpha=st.strength*window*snowLeft(xy)*smoothstep(2.5,5.0,distanceToCamera)*(1.0-smoothstep(50.0,66.0,distanceToCamera));
         if(alpha<.003){hide();return;}
         vec4 clipA=dustProjection*(dustView*vec4(head-velocity*STREAK,1)),clipB=dustProjection*(dustView*vec4(head,1));
         if(min(clipA.w,clipB.w)<.2){hide();return;}
@@ -189,7 +195,7 @@ enum snowDustVertex=q{
         float distanceToCamera=length(p-dustCamera);
         float fade=smoothstep(2.0,6.0,distanceToCamera)*(1.0-smoothstep(52.0,68.0,distanceToCamera));
         float window=smoothstep(0.0,.25,a)*(1.0-smoothstep(.65,1.0,a));
-        float alpha=st.strength*fade*window*valid*RIBBON_ALPHA*(layer==0?1.0:.65);
+        float alpha=st.strength*fade*window*valid*snowLeft(xy)*RIBBON_ALPHA*(layer==0?1.0:.65);
         vec4 eye=dustView*vec4(p,1);
         gl_Position=dustProjection*eye;
         // Streak coordinates: along scrolls downwind, across spans [-1,1].
@@ -261,7 +267,7 @@ class ChristmasSpindrift : GLSLMaterialBackend {
     int vertexCount=24*24*(48+2*10)*6;
     float[16] lanterns=0;
     private GLuint vao;
-    private GLint viewLoc,projectionLoc,cameraLoc,windLoc,amountLoc,terrainLoc,displacementLoc,sceneLoc,screenLoc,colorLoc,lanternsLoc;
+    private GLint viewLoc,projectionLoc,cameraLoc,windLoc,amountLoc,terrainLoc,displacementLoc,sceneLoc,screenLoc,colorLoc,lanternsLoc,hasLavaLoc,lavaLoc;
 
     this(Owner owner) {
         super(owner);
@@ -271,6 +277,7 @@ class ChristmasSpindrift : GLSLMaterialBackend {
         displacementLoc=glGetUniformLocation(shaderProgram,"dustDisplacement");sceneLoc=glGetUniformLocation(shaderProgram,"dustScenePosition");
         screenLoc=glGetUniformLocation(shaderProgram,"dustScreen");colorLoc=glGetUniformLocation(shaderProgram,"dustColor");
         lanternsLoc=glGetUniformLocation(shaderProgram,"dustLanterns[0]");
+        hasLavaLoc=glGetUniformLocation(shaderProgram,"dustHasLava");lavaLoc=glGetUniformLocation(shaderProgram,"dustLava");
         glGenVertexArrays(1,&vao);
     }
     ~this() {if(vao)glDeleteVertexArrays(1,&vao);}
@@ -290,14 +297,15 @@ class ChristmasSpindrift : GLSLMaterialBackend {
         GLint program,active,oldVAO;
         glGetIntegerv(GL_CURRENT_PROGRAM,&program);glGetIntegerv(GL_ACTIVE_TEXTURE,&active);
         glGetIntegerv(GL_VERTEX_ARRAY_BINDING,&oldVAO);
-        GLint[3] bindings;
-        foreach(i;0..3) {glActiveTexture(GL_TEXTURE0+cast(GLenum)i);glGetIntegerv(GL_TEXTURE_BINDING_2D,&bindings[i]);}
+        GLint[4] bindings;
+        foreach(i;0..4) {glActiveTexture(GL_TEXTURE0+cast(GLenum)i);glGetIntegerv(GL_TEXTURE_BINDING_2D,&bindings[i]);}
         glUseProgram(shaderProgram);
         glUniformMatrix4fv(viewLoc,1,GL_FALSE,rc.viewMatrix.arrayof.ptr);
         glUniformMatrix4fv(projectionLoc,1,GL_FALSE,rc.projectionMatrix.arrayof.ptr);
         glUniform3fv(cameraLoc,1,rc.cameraPosition.arrayof.ptr);
         glUniform2f(windLoc,wind.travel,wind.gust);glUniform1f(amountLoc,amount);
         glUniform1i(terrainLoc,0);glUniform1i(displacementLoc,1);glUniform1i(sceneLoc,2);
+        glUniform1i(lavaLoc,3);glUniform1i(hasLavaLoc,map.lavaGlow?1:0);
         glUniform2f(screenLoc,cast(float)width,cast(float)height);
         float energy=clamp((rc.environment.ambientConstant.r+rc.environment.ambientConstant.g+rc.environment.ambientConstant.b)/3+
             .14f*rc.environment.sunEnergy,.32f,1.4f);
@@ -306,6 +314,7 @@ class ChristmasSpindrift : GLSLMaterialBackend {
         glActiveTexture(GL_TEXTURE0);glBindTexture(GL_TEXTURE_2D,field.texture);
         glActiveTexture(GL_TEXTURE1);glBindTexture(GL_TEXTURE_2D,displacement);
         glActiveTexture(GL_TEXTURE2);glBindTexture(GL_TEXTURE_2D,scenePosition);
+        if(map.lavaGlow){glActiveTexture(GL_TEXTURE3);map.lavaGlow.bind();}
         GLboolean depthWrite,depthTest,cull,blend;
         GLboolean[4][2] masks;
         GLint[4] factors;

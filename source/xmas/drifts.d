@@ -108,6 +108,9 @@ struct ChristmasDrifts(B) {
     private bool addPatch(ObjectState!B world,Vector3f center,Vector2f across,
         float radius,float width,float height,uint seed) {
         if(patches==capacity || !world.map.isOnGround(center)) return false;
+        auto tile=world.map.getTile(center);
+        foreach(j;tile.j-2..tile.j+3) foreach(i;tile.i-2..tile.i+3)
+            if(world.map.tileCost(i,j)) return false; // lava melts the snow around it (see winterMelted)
         auto start=numVertices, firstFace=numFaces;
         auto tangent=Vector2f(-across.y,across.x);
         float lowZ=float.infinity,highZ=-float.infinity;
