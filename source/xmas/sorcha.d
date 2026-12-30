@@ -142,7 +142,7 @@ SuperImage[] paintSorchaOutfit(B)(ref Saxs!B model,SuperImage[] images){
 				foreach(y;0..h) foreach(x;0..w) if(nearSkin[y*w+x]){
 					foreach(d;neighbours){
 						auto nx=(x+d[0]+w)%w, ny=cast(long)y+d[1];
-						if(ny>=0 && ny<h) next[ny*w+nx]=true;
+						if(ny>=0 && ny<h) next[cast(size_t)(ny*w+nx)]=true;
 					}
 				}
 				nearSkin=next;
@@ -264,7 +264,7 @@ SuperImage[] paintSorchaOutfit(B)(ref Saxs!B model,SuperImage[] images){
 				foreach(d;neighbours){
 					auto nx=(x+d[0]+w)%w, ny=cast(long)y+d[1];
 					if(ny<0 || ny>=h) continue;
-					auto j=ny*w+nx;
+					auto j=cast(size_t)(ny*w+nx);
 					if(!done[j]) continue;
 					foreach(k;0..3) out_[i*ch+k]=out_[j*ch+k];
 					next[i]=true;
